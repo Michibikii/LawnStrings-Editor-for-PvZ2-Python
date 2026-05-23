@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.spec
+build/
+dist/
+temp_build/
+temp_dist/
+ProgramLoc.txt
+LawnBackups/
+.env
+.venv/
+venv/
