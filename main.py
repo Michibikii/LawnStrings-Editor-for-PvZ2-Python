@@ -8,17 +8,16 @@ import datetime
 import logging
 import threading
 import time
+import difflib
 import customtkinter as ctk
 import json
 
-# Internal modules
 from manager import FileManager
 from tabs import EditorTab
 from utils import categorize_key
 from settings import SettingsDialog
-from popups import AddStringPopup, ImportNarrativePopup
+from popups import AddStringPopup, ImportNarrativePopup, SavePreviewPopup
 
-# --- Setup Logging & DPI ---
 logging.basicConfig(
     filename="ProgramLoc.txt", 
     level=logging.INFO, 
@@ -36,44 +35,35 @@ except Exception:
     pass
 
 class LoadingPopup(ctk.CTkToplevel):
-    """A modal popup that shows file loading status."""
     def __init__(self, parent, filename):
         super().__init__(parent)
         self.title("")
-        self.geometry("350x150")
         self.resizable(False, False)
         self.attributes("-topmost", True)
-        
-        # Disable Closing
         self.protocol("WM_DELETE_WINDOW", lambda: None)
-        
-        # Center popup
-        self.update_idletasks()
-        try:
-            x = parent.winfo_x() + (parent.winfo_width() // 2) - 175
-            y = parent.winfo_y() + (parent.winfo_height() // 2) - 75
-            self.geometry(f"+{x}+{y}")
-        except:
-            pass 
-        
+        self.after(0, self._maximize_window)
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
-        
-        # Header (Filename)
-        self.lbl_header = ctk.CTkLabel(self, text=f"Loading {filename}...", font=("Roboto", 14, "bold"), wraplength=330)
+        self.content = ctk.CTkFrame(self, fg_color="transparent")
+        self.content.pack(expand=True)
+        self.lbl_header = ctk.CTkLabel(self.content, text=f"Loading {filename}...", font=("Roboto", 14, "bold"), wraplength=650)
         self.lbl_header.pack(pady=(20, 5))
-        
-        # Progress Bar
-        self.progress = ctk.CTkProgressBar(self, width=250, mode="indeterminate")
+        self.progress = ctk.CTkProgressBar(self.content, width=320, mode="indeterminate")
         self.progress.pack(pady=10)
         self.progress.start()
-        
-        # Status (Action)
-        self.lbl_status = ctk.CTkLabel(self, text="Initializing...", font=("Roboto", 12), text_color="gray")
+        self.lbl_status = ctk.CTkLabel(self.content, text="Initializing...", font=("Roboto", 12), text_color="gray")
         self.lbl_status.pack(pady=(0, 20))
-        
         self.transient(parent)
         self.grab_set() 
+
+    def _maximize_window(self):
+        if os.name == "nt":
+            try:
+                self.state("zoomed")
+            except Exception:
+                self.attributes("-fullscreen", True)
+        else:
+            self.attributes("-zoomed", True)
 
     def update_status(self, text):
         self.lbl_status.configure(text=text)
@@ -84,22 +74,18 @@ class LawnStringEditorApp(ctk.CTk):
         super().__init__()
         self.title("LawnEditor Pro")
         self.geometry("1200x800")
-        
-        # Core State
         self.file_manager = FileManager()
         self.all_data_map = {}
         self.keys_order = []
         self.current_filepath = None 
+        self.current_file_info = {}
+        self.loaded_raw_data = []
         self.unsaved_changes = False
         self.loading_overlay = None
-        
-        # Sub-windows
         self.settings_window = None
         self.add_popup_window = None
         self.import_popup_window = None
         self.tabs_instances = {}
-        
-        # Default Settings
         self.app_settings = {
             "font_size": 14, 
             "row_height": 40, 
@@ -108,8 +94,6 @@ class LawnStringEditorApp(ctk.CTk):
             "theme_color": "green", 
             "json_pretty": True
         }
-        
-        # Encodings
         self.enc_map = {
             "UTF-8": "utf-8", 
             "UTF-16 LE": "utf-16", 
@@ -119,8 +103,6 @@ class LawnStringEditorApp(ctk.CTk):
         }
         self.enc_map_rev = {v: k for k, v in self.enc_map.items()}
         self.encodings_display = list(self.enc_map.keys())
-
-        # Layout
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
@@ -323,15 +305,9 @@ class LawnStringEditorApp(ctk.CTk):
 
     def _worker_load_file(self, file_path):
         try:
-            # Step 1: Read File
             raw_data, used_encoding = self.file_manager.load_file(file_path, encoding=None)
-            
-            # Step 2: Update Status
             if self.loading_overlay:
                 self.after(0, lambda: self.loading_overlay.update_status("Analyzing File Structure..."))
-            
-            # Simulate work for visual feedback
-            time.sleep(0.5)
             
             tabs_data = {"Plants": {}, "Zombies": {}, "Narratives": {}, "Misc": {}}
             keys_order = []
@@ -347,7 +323,8 @@ class LawnStringEditorApp(ctk.CTk):
                 "tabs_data": tabs_data,
                 "keys_order": keys_order,
                 "encoding": used_encoding,
-                "path": file_path
+                "path": file_path,
+                "file_info": self.file_manager.file_info
             }
             self.after(0, lambda: self._on_file_loaded(result))
             
@@ -362,8 +339,11 @@ class LawnStringEditorApp(ctk.CTk):
 
     def _on_file_loaded(self, result):
         self.current_filepath = result["path"]
+        self.current_file_info = result.get("file_info", {})
+        self.loaded_raw_data = list(result.get("raw_data", []))
         self.keys_order = result["keys_order"]
         self.all_data_map = {k: v for k, v in result["raw_data"]}
+        self._refresh_language_metadata()
         
         self.set_unsaved_indicator(False)
         
@@ -376,7 +356,7 @@ class LawnStringEditorApp(ctk.CTk):
         self.btn_save.configure(state="normal")
         self.btn_save_as.configure(state="normal")
         
-        if str(self.current_filepath).lower().endswith(".txt"):
+        if self.current_file_info.get("format") == "TXT":
             self.btn_json.grid()
             self.btn_json.configure(state="normal")
         else:
@@ -404,15 +384,21 @@ class LawnStringEditorApp(ctk.CTk):
             editor = EditorTab(
                 parent_frame, name, tab_specific_data, 
                 self.update_data_entry, self.delete_data_entry, 
-                self.app_settings, self.keys_order
+                self.app_settings, self.keys_order, self.current_file_info
             )
             editor.grid(row=0, column=0, sticky="nsew")
             self.tabs_instances[name] = editor
 
         self._update_status_label()
         self.on_tab_change()
+        self._sync_tab_file_info()
         
         if self.loading_overlay: self.loading_overlay.destroy()
+
+    def _sync_tab_file_info(self):
+        current_info = dict(self.current_file_info)
+        for tab in self.tabs_instances.values():
+            tab.file_info = current_info
 
     def update_data_entry(self, key, new_value):
         if new_value is None:
@@ -432,7 +418,13 @@ class LawnStringEditorApp(ctk.CTk):
 
     def open_add_string_popup(self):
         if self.add_popup_window is None or not self.add_popup_window.winfo_exists():
-            self.add_popup_window = AddStringPopup(self, self.complete_add_string, tab_type=self.tabview.get())
+            self.add_popup_window = AddStringPopup(
+                self,
+                self.complete_add_string,
+                tab_type=self.tabview.get(),
+                language=self.current_file_info.get("language", "English"),
+                locale=self.current_file_info.get("locale")
+            )
         else:
             self.add_popup_window.focus()
 
@@ -457,14 +449,12 @@ class LawnStringEditorApp(ctk.CTk):
         if current_tab in self.tabs_instances:
             self.tabs_instances[current_tab].show_specific_keys(list(new_data_dict.keys()))
 
+        self._refresh_language_metadata()
         self.set_unsaved_indicator(True)
         self.lbl_status.configure(text=f"   Success: Imported/Updated {len(new_data_dict)} keys.")
 
     def convert_and_save_json(self):
         if not self.all_data_map: return
-        
-        if not messagebox.askyesno("Confirm Conversion", "Are you sure you want to convert the current data to JSON and save?", parent=self):
-            return
         
         file_path = filedialog.asksaveasfilename(
             defaultextension=".json", 
@@ -472,20 +462,60 @@ class LawnStringEditorApp(ctk.CTk):
             title="Convert to JSON and Save"
         )
         if not file_path: return
+
+        preview = self._build_save_preview(file_path, target_format="JSON")
+        SavePreviewPopup(
+            self,
+            "Convert Preview",
+            preview["summary"],
+            preview["diff_text"],
+            lambda: self._perform_convert_json(file_path)
+        )
+
+    def _perform_convert_json(self, file_path):
         
         try:
             self.configure(cursor="watch")
             self.update_idletasks()
             
             sorted_dict = dict(sorted(self.all_data_map.items()))
+            save_data = list(sorted_dict.items())
+            json_structure = {
+                "version": 1,
+                "objects": [
+                    {
+                        "objclass": "LawnStringsData",
+                        "objdata": {
+                            "LocStringValues": []
+                        }
+                    }
+                ]
+            }
+
+            self.file_manager.original_json_structure = json_structure
+            self.file_manager.save_file(
+                file_path,
+                save_data,
+                encoding="utf-8",
+                pretty=self.app_settings.get("json_pretty", True),
+                file_format="JSON"
+            )
             
-            with open(file_path, 'w', encoding='utf-8') as f:
-                json.dump(sorted_dict, f, indent=4, ensure_ascii=False)
-                
             messagebox.showinfo("Success", f"Data converted and saved to:\n{file_path}")
             self.current_filepath = file_path
+            self.current_file_info = {
+                "format": "JSON",
+                "locale": self.current_file_info.get("locale"),
+                "language": self.current_file_info.get("language"),
+                "source_class": "LawnStringsData",
+                "entry_count": len(self.keys_order),
+            }
+            self.loaded_raw_data = list(save_data)
+            self.file_manager.file_info = dict(self.current_file_info)
+            self.file_manager.current_encoding = "utf-8"
             self.set_unsaved_indicator(False)
             self._update_status_label()
+            self._sync_tab_file_info()
             
         except Exception as e:
             logging.error(traceback.format_exc())
@@ -495,18 +525,20 @@ class LawnStringEditorApp(ctk.CTk):
 
     def save_current_file(self):
         if not self.all_data_map: return False
-        
-        if not messagebox.askyesno("Confirm Save", f"Are you sure you want to save changes to:\n{Path(self.current_filepath).name}?", parent=self):
-            return False
 
         if not self.current_filepath: return self.save_as_file()
-        return self._perform_save(self.current_filepath)
+        preview = self._build_save_preview(self.current_filepath, target_format=self.current_file_info.get("format"))
+        SavePreviewPopup(
+            self,
+            "Save Preview",
+            preview["summary"],
+            preview["diff_text"],
+            lambda: self._perform_save(self.current_filepath)
+        )
+        return True
 
     def save_as_file(self):
         if not self.all_data_map: return False
-        
-        if not messagebox.askyesno("Confirm Save As", "Are you sure you want to save this file under a new name?", parent=self):
-            return False
 
         curr_ext = ".json"
         ftypes = [("JSON", "*.json"), ("Text File", "*.txt")]
@@ -520,12 +552,17 @@ class LawnStringEditorApp(ctk.CTk):
             filetypes=ftypes
         )
         if not file_path: return False
-        
-        if self._perform_save(file_path):
-            self.current_filepath = file_path 
-            self.title(f"LawnEditor Pro - {Path(file_path).name}")
-            return True
-        return False
+
+        target_format = "JSON" if str(file_path).lower().endswith(".json") else "TXT"
+        preview = self._build_save_preview(file_path, target_format=target_format)
+        SavePreviewPopup(
+            self,
+            "Save As Preview",
+            preview["summary"],
+            preview["diff_text"],
+            lambda: self._perform_save(file_path)
+        )
+        return True
 
     def _perform_save(self, path):
         internal_enc = self.enc_map.get(self.opt_encoding.get(), "utf-8")
@@ -541,8 +578,25 @@ class LawnStringEditorApp(ctk.CTk):
             self.file_manager.save_file(
                 path, save_data, 
                 encoding=internal_enc, 
-                pretty=self.app_settings.get("json_pretty", True)
+                pretty=self.app_settings.get("json_pretty", True),
+                file_format=self.current_file_info.get("format") if path == self.current_filepath else None
             )
+
+            saved_format = self.current_file_info.get("format") if path == self.current_filepath else ("JSON" if str(path).lower().endswith(".json") else "TXT")
+            self.current_file_info = {
+                "format": saved_format,
+                "locale": self.current_file_info.get("locale"),
+                "language": self.current_file_info.get("language"),
+                "source_class": self.current_file_info.get("source_class") if saved_format == "JSON" else None,
+                "entry_count": len(self.keys_order),
+            }
+            self.loaded_raw_data = list(save_data)
+            self.file_manager.file_info = dict(self.current_file_info)
+            self.file_manager.current_encoding = internal_enc
+            self.current_filepath = path
+            self.title(f"LawnEditor Pro - {Path(path).name}")
+            self._refresh_language_metadata()
+            self._sync_tab_file_info()
             
             messagebox.showinfo("Success", "File saved!")
             self.set_unsaved_indicator(False)
@@ -555,13 +609,131 @@ class LawnStringEditorApp(ctk.CTk):
         finally:
             self.configure(cursor="")
 
+    def _build_save_preview(self, target_path, target_format=None):
+        target_format = target_format or ("JSON" if str(target_path).lower().endswith(".json") else "TXT")
+        pretty = self.app_settings.get("json_pretty", True)
+
+        old_tuples = None
+        target_exists = Path(target_path).exists()
+        if target_exists:
+            try:
+                preview_manager = FileManager()
+                old_tuples, _ = preview_manager.load_file(str(target_path))
+                old_text_manager = preview_manager
+            except Exception:
+                old_tuples = None
+
+        if old_tuples is None:
+            old_tuples = self.loaded_raw_data if self.loaded_raw_data else [(k, self.all_data_map.get(k, "")) for k in self.keys_order]
+            old_text_manager = self.file_manager
+
+        new_tuples = [(k, self.all_data_map.get(k, "")) for k in self.keys_order]
+
+        old_text = old_text_manager.render_file_content(old_tuples, pretty=pretty, file_format=target_format)
+        new_text = self.file_manager.render_file_content(new_tuples, pretty=pretty, file_format=target_format)
+
+        old_map = dict(old_tuples)
+        new_map = dict(new_tuples)
+
+        added = [k for k in new_map if k not in old_map]
+        removed = [k for k in old_map if k not in new_map]
+        changed = [k for k in new_map if k in old_map and old_map[k] != new_map[k]]
+
+        summary_parts = [f"Target: {Path(target_path).name}", f"Format: {target_format}"]
+        if target_exists:
+            summary_parts.append("Existing file will be compared against its current contents.")
+        if self.current_file_info.get("language"):
+            summary_parts.append(f"Language: {self.current_file_info.get('language')}")
+        if added:
+            summary_parts.append(f"Added: {len(added)}")
+        if removed:
+            summary_parts.append(f"Removed: {len(removed)}")
+        if changed:
+            summary_parts.append(f"Changed: {len(changed)}")
+
+        if added or removed or changed:
+            summary_parts.append("Only affected lines are shown below.")
+        else:
+            summary_parts.append("No textual differences detected.")
+
+        diff_lines = list(difflib.unified_diff(
+            old_text.splitlines(),
+            new_text.splitlines(),
+            fromfile="Before",
+            tofile="After",
+            n=0,
+            lineterm=""
+        ))
+
+        return {
+            "summary": "\n".join(summary_parts),
+            "diff_text": "\n".join(diff_lines),
+        }
+
+    def _refresh_language_metadata(self):
+        if not self.all_data_map:
+            return
+
+        stem = Path(self.current_filepath).stem.lower() if self.current_filepath else ""
+        language, locale, confidence = self.file_manager._detect_language(list(self.all_data_map.items()), stem)
+
+        if language and language != "Unknown":
+            self.current_file_info["language"] = language
+            self.current_file_info["language_confidence"] = confidence
+
+        if locale and (not self.current_file_info.get("locale") or self.current_file_info.get("locale_source") == "content"):
+            self.current_file_info["locale"] = locale
+
+        self.file_manager.file_info = dict(self.current_file_info)
+
+    def _confirm_data_loss(self, action_label):
+        if not self.loaded_raw_data:
+            return True
+
+        original_map = dict(self.loaded_raw_data)
+        current_map = dict(self.all_data_map)
+
+        removed_keys = [key for key in original_map if key not in current_map]
+        emptied_keys = [key for key, original_value in original_map.items() if str(original_value).strip() and not str(current_map.get(key, "")).strip()]
+
+        if not removed_keys and not emptied_keys:
+            return True
+
+        parts = [f"Potential data loss detected before you {action_label}."]
+        if removed_keys:
+            parts.append(f"- {len(removed_keys)} keys would be removed.")
+        if emptied_keys:
+            parts.append(f"- {len(emptied_keys)} values would become empty.")
+        parts.append("")
+        parts.append("Do you want to continue anyway?")
+
+        return messagebox.askyesno("Potential Data Loss", "\n".join(parts), parent=self)
+
     def _update_status_label(self):
         if self.current_filepath and self.all_data_map:
             p = Path(self.current_filepath)
             mod_time = datetime.datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
-            char_count = sum(len(v) for v in self.all_data_map.values())
+            info_bits = []
+            file_format = self.current_file_info.get("format")
+            locale = self.current_file_info.get("locale")
+            language = self.current_file_info.get("language")
+            source_class = self.current_file_info.get("source_class")
+
+            if file_format:
+                info_bits.append(f"Format: {file_format}")
+            if locale:
+                info_bits.append(f"Locale: {locale}")
+            if language:
+                info_bits.append(f"Language: {language}")
+            if source_class:
+                info_bits.append(f"Class: {source_class}")
+
+            info_text = "  |  ".join(info_bits)
+            if info_text:
+                info_text = f"  |  {info_text}"
+
             self.lbl_status.configure(
-                text=f"   File: {p.name}  |  Keys: {len(self.keys_order)}  |  Total Chars: {char_count}  |  Last Saved: {mod_time}"
+                text=f"   File: {p.name}{info_text}  |  Keys: {len(self.keys_order)}  |  Last Saved: {mod_time}"
             )
 
 if __name__ == "__main__":

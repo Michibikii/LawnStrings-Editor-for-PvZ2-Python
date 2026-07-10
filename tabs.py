@@ -8,7 +8,7 @@ import json
 import logging
 
 class EditorTab(ctk.CTkFrame):
-    def __init__(self, parent, tab_name, data_dict, update_callback, delete_callback, app_settings, full_key_order):
+    def __init__(self, parent, tab_name, data_dict, update_callback, delete_callback, app_settings, full_key_order, file_info=None):
         super().__init__(parent, corner_radius=0, fg_color="transparent")
         self.tab_name = tab_name
         self.data_dict = data_dict
@@ -17,6 +17,7 @@ class EditorTab(ctk.CTkFrame):
         self.delete_main_data = delete_callback
         self.app_settings = app_settings
         self.full_key_order = full_key_order
+        self.file_info = file_info or {}
         self.search_timer = None
         
         self.fuzzy_key_map = {}
@@ -25,7 +26,7 @@ class EditorTab(ctk.CTkFrame):
         self.is_rich_mode = (self.tab_name in ["Plants", "Zombies", "Narratives"])
         
         self.current_rich_base = None
-        # Almacena el string crudo original para ediciones quirúrgicas
+        self.current_rich_prefix = ""
         self.current_rich_raw_desc = "" 
         self.rich_entities = {} 
         self.active_widgets = {} 
@@ -35,6 +36,74 @@ class EditorTab(ctk.CTkFrame):
         if not self.is_rich_mode:
             self._create_context_menu()
 
+    def _is_spanish_language(self):
+        language = str(self.file_info.get("language", "")).lower()
+        locale = str(self.file_info.get("locale", "")).upper()
+        return language.startswith("span") or locale.startswith("ES")
+
+    def _rich_labels(self):
+        if self._is_spanish_language():
+            return {
+                "sections": {
+                    "identity": "Identidad",
+                    "quick": "Información Rápida",
+                    "descriptions": "Descripciones",
+                    "extra": "Propiedades Extra",
+                    "scene": "Escena",
+                    "orphans": "Relacionados / Huérfanos",
+                },
+                "fields": {
+                    "plant_name": "NOMBRE DEL {entity}",
+                    "scientific_name": "Nombre Científico",
+                    "description_header": "Encabezado de Descripción",
+                    "tooltip": "Consejo",
+                    "plant_food": "Efecto del Alimento de Planta",
+                    "usage": "Uso",
+                    "damage": "Daño",
+                    "special": "Especial",
+                    "strength": "Fortaleza",
+                    "weakness": "Debilidad",
+                    "starlevel": "Amplificación Genética",
+                    "flavor": "Texto de Sabor",
+                }
+            }
+
+        return {
+            "sections": {
+                "identity": "Identity",
+                "quick": "Quick Info",
+                "descriptions": "Descriptions",
+                "extra": "Extra Properties",
+                "scene": "Scene",
+                "orphans": "Related / Orphans",
+            },
+            "fields": {
+                "plant_name": "{entity} NAME",
+                "scientific_name": "Scientific Name",
+                "description_header": "Description Header",
+                "tooltip": "Tooltip",
+                "plant_food": "Plant Food Effect",
+                "usage": "Usage",
+                "damage": "Damage",
+                "special": "Special",
+                "strength": "Strength",
+                "weakness": "Weakness",
+                "starlevel": "Genetic Amplification",
+                "flavor": "Flavor Text",
+            }
+        }
+
+    def _rich_label(self, label_key):
+        return self._rich_labels()["fields"].get(label_key, label_key)
+
+    def _rich_section(self, section_key):
+        return self._rich_labels()["sections"].get(section_key, section_key)
+
+    def _entity_label(self, entity_type):
+        if self._is_spanish_language():
+            return "PLANTA" if entity_type == "PLANT" else "ZOMBI"
+        return entity_type
+
     def refresh_fuzzy_map(self):
         self.fuzzy_key_map = {}
         for k in self.full_data_reference.keys():
@@ -42,7 +111,6 @@ class EditorTab(ctk.CTkFrame):
             self.fuzzy_key_map[k.lower().replace("_", "")] = k
             self.fuzzy_key_map[k.lower().replace(" ", "")] = k 
 
-    # --- UI INITIALIZATION ---
     def _create_ui(self):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -120,7 +188,6 @@ class EditorTab(ctk.CTkFrame):
         self.main_scroll.grid(row=0, column=0, sticky="nsew")
         self.main_scroll.grid_columnconfigure(0, weight=1)
 
-        # Build initial empty schema
         if self.tab_name == "Plants": self._build_plant_schema(None)
         elif self.tab_name == "Zombies": self._build_zombie_schema(None)
         elif self.tab_name == "Narratives": self._build_narrative_schema(None)
@@ -131,7 +198,6 @@ class EditorTab(ctk.CTkFrame):
         
         self.refresh_list() 
 
-    # --- CONFIG ---
     def _config_tags(self, textbox):
         try:
             textbox._textbox.tag_config("variable", foreground="#FFA500") 
@@ -172,7 +238,6 @@ class EditorTab(ctk.CTkFrame):
             style = ttk.Style()
             style.configure("Custom.Treeview", rowheight=row_height)
 
-    # --- LOGIC ---
     def on_item_double_click(self, event):
         if self.is_rich_mode: return
         selected_item = self.tree.selection()
@@ -220,6 +285,7 @@ class EditorTab(ctk.CTkFrame):
         return target_key, ""
 
     def add_external_item(self, key, value):
+        self.data_dict[key] = value
         self.full_data_reference[key] = value
         self.refresh_fuzzy_map()
         self.refresh_list()
@@ -269,14 +335,14 @@ class EditorTab(ctk.CTkFrame):
     def _refresh_tree_list(self, data):
         self.tree.delete(*self.tree.get_children())
         items = list(data.items())
-        limit = 1000 if len(data) > 2000 else len(data)
+        limit = 300 if len(data) > 300 else len(data)
         for key, val in items[:limit]:
             val_preview = val.replace('\n', ' ')[:80]
             self.tree.insert("", "end", values=(key, val_preview))
 
     def on_search_key_release(self, event=None):
         if self.search_timer: self.after_cancel(self.search_timer)
-        self.search_timer = self.after(150, self._perform_filter)
+        self.search_timer = self.after(300, self._perform_filter)
 
     def toggle_suggestions(self):
         if self.suggestions_visible:
@@ -368,6 +434,7 @@ class EditorTab(ctk.CTkFrame):
         desc_key = base_name + "_DESCRIPTION"
         actual_desc_key, raw_desc = self._get_smart_value(desc_key)
         self.current_rich_raw_desc = raw_desc if raw_desc else ""
+        self.current_rich_prefix = self._extract_desc_prefix(self.current_rich_raw_desc)
 
         if not raw_desc: return
 
@@ -411,6 +478,15 @@ class EditorTab(ctk.CTkFrame):
                 content_map[curr_tag].append(part)
         return {k: "".join(v) for k, v in content_map.items()}
 
+    def _extract_desc_prefix(self, raw_desc):
+        if not raw_desc:
+            return ""
+
+        first_tag_match = re.search(r"\{[A-Z]+\}", raw_desc)
+        if first_tag_match:
+            return raw_desc[:first_tag_match.start()]
+        return raw_desc
+
     def _parse_narrative(self, raw_text):
         match = re.match(r"^(\{[^}]+\})+", raw_text)
         if match:
@@ -439,7 +515,7 @@ class EditorTab(ctk.CTkFrame):
         scene_keys.sort(key=sort_key)
         orphan_keys.sort() 
 
-        card = self._create_card(f"Scene: {base_name}")
+        card = self._create_card(f"{self._rich_section('scene')}: {base_name}")
 
         for key in scene_keys:
             val = self.full_data_reference[key]
@@ -447,7 +523,7 @@ class EditorTab(ctk.CTkFrame):
             self._render_narrative_row(card, key, tags, text)
             
         if orphan_keys:
-            orphan_card = self._create_card("Related / Orphans")
+            orphan_card = self._create_card(self._rich_section("orphans"))
             for key in orphan_keys:
                 val = self.full_data_reference[key]
                 tags, text = self._parse_narrative(val)
@@ -501,7 +577,8 @@ class EditorTab(ctk.CTkFrame):
         self._build_standard_entity_schema(base_name, "ZOMBIE")
 
     def _build_standard_entity_schema(self, base_name, entity_type):
-        id_card = self._create_card("Identity")
+        labels = self._rich_labels()
+        id_card = self._create_card(labels["sections"]["identity"])
         
         if base_name:
             name_key, name_val = self._get_smart_value(base_name + "_Name")
@@ -530,36 +607,35 @@ class EditorTab(ctk.CTkFrame):
             actual_desc_key, raw_desc = "", ""
             extra_keys = []
 
-        self._add_field(id_card, f"{entity_type} NAME", name_val, name_key, height=30, font_size=16, is_bold=True)
+        self._add_field(id_card, labels["fields"]["plant_name"].format(entity=self._entity_label(entity_type)), name_val, name_key, height=30, font_size=16, is_bold=True)
         if entity_type == "PLANT":
-            self._add_field(id_card, "Scientific Name", sci_val, sci_key, height=28)
+            self._add_field(id_card, labels["fields"]["scientific_name"], sci_val, sci_key, height=28)
         
-        info_card = self._create_card("Quick Info")
-        self._add_field(info_card, "Description Header", head_val, head_key, height=45)
+        info_card = self._create_card(labels["sections"]["quick"])
+        self._add_field(info_card, labels["fields"]["description_header"], head_val, head_key, height=45)
         
         if entity_type == "PLANT":
-            self._add_field(info_card, "Tooltip", tool_val, tool_key, height=30)
-            self._add_field(info_card, "Plant Food Effect", pf_val, pf_key, height=60)
+            self._add_field(info_card, labels["fields"]["tooltip"], tool_val, tool_key, height=30)
+            self._add_field(info_card, labels["fields"]["plant_food"], pf_val, pf_key, height=60)
 
-        desc_card = self._create_card("Descriptions")
+        desc_card = self._create_card(labels["sections"]["descriptions"])
         parsed_data = self._parse_full_desc(raw_desc)
+        self.current_rich_prefix = self._extract_desc_prefix(raw_desc)
         
         if entity_type == "ZOMBIE":
             field_order = [
-                ("Introduction / Preamble", "_ORPHAN", True, parsed_data.get("_ORPHAN", "")),
-                ("Special", "{SPECIAL}", True, parsed_data.get("{SPECIAL}", "")),
-                ("Flavor Text", "{FLAVOR}", False, parsed_data.get("{FLAVOR}", ""))
+                (labels["fields"]["special"], "{SPECIAL}", True, parsed_data.get("{SPECIAL}", "")),
+                (labels["fields"]["flavor"], "{FLAVOR}", False, parsed_data.get("{FLAVOR}", ""))
             ]
         else:
             field_order = [
-                ("Introduction / Preamble", "_ORPHAN", True, parsed_data.get("_ORPHAN", "")),
-                ("Usage", "{USAGE}", True, parsed_data.get("{USAGE}", "")),
-                ("Damage", "{DAMAGE}", False, parsed_data.get("{DAMAGE}", "")),
-                ("Special", "{SPECIAL}", True, parsed_data.get("{SPECIAL}", "")),
-                ("Strength", "{STRENGTH}", False, parsed_data.get("{STRENGTH}", "")),
-                ("Weakness", "{WEAKNESS}", False, parsed_data.get("{WEAKNESS}", "")),
-                ("Star Level", "{STARLEVEL}", False, parsed_data.get("{STARLEVEL}", "")),
-                ("Flavor Text", "{FLAVOR}", False, parsed_data.get("{FLAVOR}", ""))
+                (labels["fields"]["usage"], "{USAGE}", True, parsed_data.get("{USAGE}", "")),
+                (labels["fields"]["damage"], "{DAMAGE}", False, parsed_data.get("{DAMAGE}", "")),
+                (labels["fields"]["special"], "{SPECIAL}", True, parsed_data.get("{SPECIAL}", "")),
+                (labels["fields"]["strength"], "{STRENGTH}", False, parsed_data.get("{STRENGTH}", "")),
+                (labels["fields"]["weakness"], "{WEAKNESS}", False, parsed_data.get("{WEAKNESS}", "")),
+                (labels["fields"]["starlevel"], "{STARLEVEL}", False, parsed_data.get("{STARLEVEL}", "")),
+                (labels["fields"]["flavor"], "{FLAVOR}", False, parsed_data.get("{FLAVOR}", ""))
             ]
 
         for label, tag, is_multi, val in field_order:
@@ -567,7 +643,7 @@ class EditorTab(ctk.CTkFrame):
             self._render_field_row(desc_card, label, tag, is_multi, val, actual_desc_key)
 
         if extra_keys:
-            extra_card = self._create_card("Extra Properties")
+            extra_card = self._create_card(labels["sections"]["extra"])
             for k in extra_keys:
                 val = self.full_data_reference[k]
                 label = k.replace(base_name, "").strip("_").title()
@@ -644,38 +720,26 @@ class EditorTab(ctk.CTkFrame):
 
     def _reconstruct_desc_generic(self, desc_key):
         if not desc_key: return
-        
-        # 1. Recuperar el "Preamble" (Todo antes de la primera etiqueta conocida)
-        original_desc = self.current_rich_raw_desc or ""
-        preamble = ""
-        
-        first_tag_match = re.search(r"\{[A-Z]+\}", original_desc)
-        if first_tag_match:
-            preamble = original_desc[:first_tag_match.start()]
-        elif not any(tag in original_desc for tag in ["{USAGE}", "{DAMAGE}", "{SPECIAL}", "{STRENGTH}", "{WEAKNESS}", "{STARLEVEL}", "{FLAVOR}"]):
-             # Si no hay etiquetas conocidas, todo es preamble
-             preamble = original_desc
 
         final_parts = []
-        if preamble.strip(): 
-            final_parts.append(preamble.rstrip())
+        prefix = self.current_rich_prefix or self._extract_desc_prefix(self.current_rich_raw_desc)
+        if prefix.strip():
+            final_parts.append(prefix.rstrip())
 
-        # 2. Iterar en ORDEN ESTRICTO
         tag_order = ["{USAGE}", "{DAMAGE}", "{SPECIAL}", "{STRENGTH}", "{WEAKNESS}", "{STARLEVEL}", "{STAT}", "{FLAVOR}"]
         
         tag_labels = {
-            "{USAGE}": "Uso",
-            "{DAMAGE}": "Daño", 
-            "{SPECIAL}": "Especial",
-            "{STRENGTH}": "Fortaleza",
-            "{WEAKNESS}": "Debilidad",
-            "{STARLEVEL}": "Amplificación Genética",
-            "{STAT}": "Estadística"
+            "{USAGE}": self._rich_label("usage"),
+            "{DAMAGE}": self._rich_label("damage"), 
+            "{SPECIAL}": self._rich_label("special"),
+            "{STRENGTH}": self._rich_label("strength"),
+            "{WEAKNESS}": self._rich_label("weakness"),
+            "{STARLEVEL}": self._rich_label("starlevel"),
+            "{STAT}": "Stat" if not self._is_spanish_language() else "Estadística"
         }
 
         for tag in tag_order:
             if tag in self.active_widgets:
-                # Obtener contenido
                 widgets = self.active_widgets[tag]
                 content = ""
                 if isinstance(widgets, list):
@@ -686,25 +750,16 @@ class EditorTab(ctk.CTkFrame):
                     content = widgets.get("1.0", "end-1c").strip()
 
                 if content:
-                    # Limpiar redundancia si el usuario pegó el tag
                     if content.startswith(tag):
                         content = content[len(tag):].strip()
 
-                    # Construir bloque
                     if tag == "{FLAVOR}":
                         final_parts.append(f"\n\n{tag}{content}")
-                    elif tag == "_ORPHAN":
-                        # El orphan ya lo manejamos como preamble arriba, pero si se editó, actualizamos
-                        # Nota: _ORPHAN no está en tag_order explícito aquí porque lo separamos
-                        pass
                     else:
                         label = tag_labels.get(tag, "Info")
                         block = f"{{KEYWORD}}{label}: {tag}{content}"
                         final_parts.append(block)
                 
-                # SI ESTÁ VACÍO, NO LO AÑADIMOS (ELIMINACIÓN EFECTIVA)
-
-        # 3. Join Final
         final_string = ""
         for i, part in enumerate(final_parts):
             if i == 0:
@@ -715,10 +770,7 @@ class EditorTab(ctk.CTkFrame):
                 else:
                     final_string += "\n" + part
         
-        # 4. Actualizar referencia
         actual_key, _ = self._get_smart_value(desc_key)
-        
-        # Actualizamos el RAW DESC para que la próxima edición parta de este estado limpio
         self.current_rich_raw_desc = final_string.strip()
         
         self.full_data_reference[actual_key] = final_string.strip()

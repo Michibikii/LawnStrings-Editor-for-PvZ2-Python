@@ -1,12 +1,31 @@
 import customtkinter as ctk
 import tkinter.messagebox as messagebox
 
+
+def maximize_toplevel(window):
+    window.after(0, lambda: _maximize_toplevel(window))
+
+
+def _maximize_toplevel(window):
+    try:
+        if window.winfo_exists():
+            if window.tk.call("tk", "windowingsystem") == "win32":
+                try:
+                    window.state("zoomed")
+                except Exception:
+                    window.attributes("-fullscreen", True)
+            else:
+                window.attributes("-zoomed", True)
+    except Exception:
+        pass
+
 class SettingsDialog(ctk.CTkToplevel):
     def __init__(self, parent, app_settings, callback_manager):
         super().__init__(parent)
         self.title("Preferences")
         self.geometry("450x650")
         self.attributes("-topmost", True)
+        maximize_toplevel(self)
         self.app_settings = app_settings
         self.callbacks = callback_manager
         

@@ -7,6 +7,7 @@ temp_build/
 temp_dist/
 ProgramLoc.txt
 LawnBackups/
+LawnStrings (Ejemplos)/
 .env
 .venv/
 venv/

@@ -1,3 +1,4 @@
+import json
 import json5
 import re
 import os
@@ -5,6 +6,8 @@ import shutil
 import chardet
 import logging
 import datetime
+import copy
+import io
 from pathlib import Path
 
 class DataAnalyzer:
@@ -31,8 +34,10 @@ class FileManager:
         self.file_type = None
         self.original_json_structure = {} 
         self.current_encoding = 'utf-8'
+        self.line_ending = "\n"
         self.analyzer = None
         self.preamble = [] 
+        self.file_info = {}
 
     def determine_default_encoding(self, filepath):
         ext = Path(filepath).suffix.lower()
@@ -66,6 +71,7 @@ class FileManager:
 
     def load_file(self, filepath, encoding=None):
         self.preamble = [] 
+        self.file_info = {}
         
         if not encoding:
             encoding = self.determine_default_encoding(filepath)
@@ -75,7 +81,6 @@ class FileManager:
         
         content = None
         
-        # Priority: UTF-16 > CP1252 (Western) > UTF-8 > Fallback
         try:
             with open(filepath, 'r', encoding='utf-16') as f:
                 content = f.read()
@@ -91,22 +96,154 @@ class FileManager:
                         content = f.read()
                         self.current_encoding = 'utf-8'
                 except:
-                    # Last Resort: Decode ignoring errors
                     with open(filepath, 'r', encoding='utf-8', errors='replace') as f:
                         content = f.read()
                         self.current_encoding = 'utf-8'
 
-        if self.file_type == '.json':
+        self.line_ending = "\r\n" if "\r\n" in content else "\r" if "\r" in content and "\n" not in content else "\n"
+
+        is_json_file = self.file_type == '.json' or content.lstrip().startswith('{')
+
+        if is_json_file:
             data = self._parse_json(content)
         else:
             data = self._parse_txt_lines(content)
-            
+
+        self.file_info = self._build_file_info(path_obj, data, is_json_file)
         self.analyzer = DataAnalyzer(data)
         return data, self.current_encoding
 
+    def _build_file_info(self, path_obj, data, is_json_file):
+        stem = path_obj.stem.lower()
+        locale = None
+        locale_source = None
+
+        language, detected_locale, language_confidence = self._detect_language(data, stem)
+
+        locale_match = re.search(r'(?i)lawnstrings[-_ ]*([a-z]{2}(?:[-_][a-z]{2})?)$', stem)
+        if locale_match:
+            locale = locale_match.group(1).replace('_', '-').upper()
+            locale_source = "filename"
+
+        if not locale and detected_locale:
+            locale = detected_locale
+            locale_source = "content"
+
+        source_class = None
+        if is_json_file and isinstance(self.original_json_structure, dict):
+            objects = self.original_json_structure.get("objects", [])
+            if objects:
+                source_class = objects[0].get("objclass")
+
+        return {
+            "format": "JSON" if is_json_file else "TXT",
+            "locale": locale,
+            "locale_source": locale_source,
+            "language": language,
+            "language_confidence": language_confidence,
+            "source_class": source_class,
+            "entry_count": len(data),
+        }
+
+    def _detect_language(self, data, stem=""):
+        sample_values = []
+        for _, value in data:
+            cleaned = str(value).strip()
+            if cleaned:
+                sample_values.append(cleaned)
+            if len(sample_values) >= 250:
+                break
+
+        sample_text = " ".join(sample_values).lower()
+
+        filename_hints = {
+            "en-us": ("English", "EN-US"),
+            "en_gb": ("English", "EN-GB"),
+            "es-es": ("Spanish", "ES-ES"),
+            "es_mx": ("Spanish", "ES-MX"),
+            "pt-br": ("Portuguese", "PT-BR"),
+            "fr-fr": ("French", "FR-FR"),
+            "de-de": ("German", "DE-DE"),
+            "it-it": ("Italian", "IT-IT"),
+        }
+        filename_language = None
+        filename_locale = None
+        for hint, (language, locale) in filename_hints.items():
+            if hint in stem:
+                filename_language = language
+                filename_locale = locale
+                break
+
+        if not sample_text:
+            return "Unknown", None, 0.0
+
+        language_scores = {
+            "English": 0.0,
+            "Spanish": 0.0,
+            "Portuguese": 0.0,
+            "French": 0.0,
+            "German": 0.0,
+            "Italian": 0.0,
+        }
+
+        stopwords = {
+            "English": ["the", "and", "to", "of", "you", "your", "with", "for", "are", "this", "that", "it", "have", "not", "but", "from", "when", "will", "can", "there"],
+            "Spanish": ["de", "la", "el", "que", "y", "en", "los", "las", "por", "con", "una", "un", "para", "como", "pero", "cuando", "más", "no", "del", "al", "te", "tu", "sus", "su"],
+            "Portuguese": ["de", "a", "o", "e", "que", "em", "para", "com", "não", "uma", "um", "por", "como", "mas", "quando", "dos", "das"],
+            "French": ["le", "la", "les", "des", "de", "et", "en", "une", "un", "pour", "avec", "pas", "que", "sur", "dans"],
+            "German": ["der", "die", "das", "und", "ist", "mit", "nicht", "ein", "eine", "für", "den", "dem", "auf", "im", "zu"],
+            "Italian": ["di", "il", "la", "e", "che", "per", "con", "non", "una", "un", "del", "dei", "degli", "nel", "nelle"],
+        }
+
+        for language, words in stopwords.items():
+            for word in words:
+                language_scores[language] += len(re.findall(rf"\b{re.escape(word)}\b", sample_text))
+
+        accent_bonus = {
+            "Spanish": ["á", "é", "í", "ó", "ú", "ñ", "¡", "¿"],
+            "Portuguese": ["á", "à", "ã", "â", "é", "ê", "í", "ó", "ô", "õ", "ú", "ç"],
+            "French": ["à", "â", "ç", "é", "è", "ê", "ë", "î", "ï", "ô", "ù", "û", "ü"],
+            "German": ["ä", "ö", "ü", "ß"],
+            "Italian": ["à", "è", "é", "ì", "ò", "ù"],
+        }
+        for language, chars in accent_bonus.items():
+            for char in chars:
+                language_scores[language] += sample_text.count(char) * 2
+
+        if any(ch in sample_text for ch in ["¡", "¿", "ñ"]):
+            language_scores["Spanish"] += 4
+
+        best_language = max(language_scores, key=language_scores.get)
+        best_score = language_scores[best_language]
+        sorted_scores = sorted(language_scores.values(), reverse=True)
+        confidence = round(sorted_scores[0] / max(sum(sorted_scores), 1), 3) if sorted_scores[0] > 0 else 0.0
+
+        locale_map = {
+            "English": "EN-US",
+            "Spanish": "ES-ES",
+            "Portuguese": "PT-BR",
+            "French": "FR-FR",
+            "German": "DE-DE",
+            "Italian": "IT-IT",
+        }
+        if best_score == 0:
+            if filename_language:
+                return filename_language, filename_locale, 0.5
+            return "Unknown", None, 0.0
+
+        if filename_language:
+            if best_language != filename_language and confidence >= 0.55:
+                return best_language, locale_map.get(best_language), confidence
+            return filename_language, filename_locale, max(confidence, 0.5)
+
+        return best_language, locale_map.get(best_language), confidence
+
     def _parse_json(self, content):
         try:
-            data = json5.loads(content)
+            try:
+                data = json.loads(content)
+            except Exception:
+                data = json5.loads(content)
             self.original_json_structure = data
             
             if "objects" in data and len(data["objects"]) > 0:
@@ -130,8 +267,6 @@ class FileManager:
         tuples = []
         current_key = None
         current_value = []
-        
-        # Regex for keys: [KEY_NAME] (allows spaces inside keys if necessary)
         key_pattern = re.compile(r"^\s*\[\s*(.*?)\s*\]\s*$")
 
         for line in lines:
@@ -142,7 +277,6 @@ class FileManager:
                 if current_key is not None:
                     tuples.append((current_key, "\n".join(current_value).strip()))
                 elif current_value and not self.preamble:
-                    # Capture header info before first key
                     self.preamble = list(current_value)
                 
                 current_key = match.group(1)
@@ -157,57 +291,74 @@ class FileManager:
             
         return tuples
 
-    def save_file(self, filepath, data_tuples, encoding='utf-8', pretty=True):
+    def save_file(self, filepath, data_tuples, encoding='utf-8', pretty=True, file_format=None):
         ext = Path(filepath).suffix.lower()
-        save_as_json = (ext == '.json')
+        save_as_json = (file_format == 'JSON') if file_format else (ext == '.json')
         
         enc = encoding
         if not enc:
             enc = 'utf-8' if save_as_json else 'utf-16'
 
-        if save_as_json:
-            self._save_json(filepath, data_tuples, enc, pretty)
-        else:
-            self._save_txt(filepath, data_tuples, enc)
+        content = self.render_file_content(data_tuples, pretty=pretty, file_format='JSON' if save_as_json else 'TXT')
 
-    def _save_json(self, filepath, data_tuples, encoding, pretty):
+        try:
+            with open(filepath, 'w', encoding=enc, newline='') as f:
+                f.write(content)
+        except Exception as e:
+            raise Exception(f"Failed to save file: {e}")
+
+    def render_file_content(self, data_tuples, pretty=True, file_format=None):
+        if file_format == 'JSON':
+            return self._render_json_text(data_tuples, pretty)
+        return self._render_txt_text(data_tuples)
+
+    def _render_json_text(self, data_tuples, pretty):
         flat_list = []
         for k, v in data_tuples:
             flat_list.append(k)
             flat_list.append(v)
         try:
-            if not self.original_json_structure or "objects" not in self.original_json_structure:
-                 self.original_json_structure = {
-                    "version": 1,
-                    "objects": [{"objclass": "LawnStringsData", "objdata": {"LocStringValues": []}}]
-                 }
-            
-            self.original_json_structure['objects'][0]['objdata']['LocStringValues'] = flat_list
-            
-            with open(filepath, 'w', encoding=encoding) as f:
+            json_structure = copy.deepcopy(self.original_json_structure) if isinstance(self.original_json_structure, dict) and self.original_json_structure else {
+                "version": 1,
+                "objects": [{"objclass": "LawnStringsData", "objdata": {"LocStringValues": []}}]
+            }
+
+            if "objects" not in json_structure or not json_structure["objects"]:
+                json_structure["objects"] = [{"objclass": "LawnStringsData", "objdata": {"LocStringValues": []}}]
+
+            json_structure['objects'][0]['objdata']['LocStringValues'] = flat_list
+
+            try:
+                return json.dumps(
+                    json_structure,
+                    indent='\t' if pretty else None,
+                    ensure_ascii=False
+                )
+            except Exception:
+                buffer = io.StringIO()
                 json5.dump(
-                    self.original_json_structure, f, 
-                    indent='\t' if pretty else None, 
-                    quote_keys=True, 
-                    ensure_ascii=False, 
+                    json_structure, buffer,
+                    indent='\t' if pretty else None,
+                    quote_keys=True,
+                    ensure_ascii=False,
                     trailing_commas=False
                 )
+                return buffer.getvalue()
         except Exception as e:
-            raise Exception(f"Failed to save JSON: {e}")
+            raise Exception(f"Failed to render JSON: {e}")
 
-    def _save_txt(self, filepath, data_tuples, encoding):
-        path_obj = Path(filepath)
-        path_obj.parent.mkdir(exist_ok=True, parents=True)
-        
+    def _render_txt_text(self, data_tuples):
+        nl = self.line_ending or "\n"
+        parts = []
         try:
-            with open(filepath, 'w', encoding=encoding, newline='') as f:
-                if self.preamble:
-                    f.write("\n".join(self.preamble))
-                    f.write("\n\n")
-                
-                for key, value in data_tuples:
-                    f.write(f"[{key}]\n")
-                    f.write(value)
-                    f.write("\n\n")
+            if self.preamble:
+                parts.append(nl.join(self.preamble))
+                parts.append("")
+
+            for key, value in data_tuples:
+                parts.append(f"[{key}]{nl}{value}")
+                parts.append("")
+
+            return nl.join(parts).rstrip(nl)
         except Exception as e:
-            raise Exception(f"Failed to save TXT: {e}")
+            raise Exception(f"Failed to render TXT: {e}")

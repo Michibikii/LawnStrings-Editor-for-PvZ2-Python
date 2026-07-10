@@ -1,45 +1,49 @@
 # LawnStrings Editor
 
-Aplicacion de escritorio en Python para editar cadenas de texto de Lawn Strings con interfaz basada en CustomTkinter.
+LawnStrings Editor is a Python desktop app for editing Lawn Strings text assets with a CustomTkinter interface.
 
-## Caracteristicas
+## Repository Description
 
-- Apertura y edicion de archivos `.json` y `.txt`
-- Soporte de distintos formatos de codificacion
-- Copias de seguridad automaticas
-- Opciones de interfaz y preferencias
-- Empaquetado con PyInstaller
+This repository contains the source code for a lightweight editor focused on text-based string files used by PvZ2 projects. It supports loading, editing, saving, and backing up `.json` and `.txt` files, with configurable appearance and export options.
 
-## Requisitos
+## Features
 
-- Python 3.10 o superior
+- Open and edit `.json` and `.txt` files
+- Support for multiple encodings
+- Automatic backups
+- Interface and preference settings
+- PyInstaller packaging support
+
+## Requirements
+
+- Python 3.10 or newer
 - `customtkinter`
 - `json5`
 - `chardet`
-- `pyinstaller` para crear el ejecutable
+- `pyinstaller` to build the executable
 
-## Ejecucion local
+## Run Locally
 
 ```bash
 pip install customtkinter json5 chardet
 python main.py
 ```
 
-## Generar ejecutable
+## Build the Executable
 
-En Windows puedes usar:
+On Windows, run:
 
 ```bat
 build_exe.bat
 ```
 
-El ejecutable se genera en `dist/`.
+The executable is generated in `dist/`.
 
-## Estructura principal
+## Main Structure
 
-- `main.py`: punto de entrada de la aplicacion
-- `manager.py`: carga, analisis y guardado de archivos
-- `tabs.py`: interfaz de pestañas del editor
-- `settings.py`: ventana de preferencias
-- `popups.py`: ventanas emergentes
-- `utils.py`: funciones auxiliares
+- `main.py`: application entry point
+- `manager.py`: file loading, analysis, and saving
+- `tabs.py`: editor tab interface
+- `settings.py`: preferences window
+- `popups.py`: popup dialogs
+- `utils.py`: helper functions
